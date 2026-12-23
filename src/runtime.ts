@@ -638,6 +638,9 @@ export class OpenCodeRuntime {
           };
           workerStarted = true;
           const called = new Set<string>();
+          // ACP can request several permissions for one native call. A further
+          // permission still requires a fresh decision, never a replayed grant.
+          const activeNative = new Map<string, string>();
           const questions = new Set<string>();
           return runIsolated(job, {
             dataDir: this.context!.dataDir,
@@ -648,8 +651,11 @@ export class OpenCodeRuntime {
               if (message.type === "event") {
                 if (message.event.type === "finish" || message.event.type === "tool_call_start") return;
                 if (message.event.type === "tool_call_end" &&
-                    (message.event.mediation !== "native" || !enabledSet.has(message.event.name) || !called.has(message.event.callId))) return;
-                if (message.event.type === "tool_call_end") questions.delete(message.event.callId);
+                    (message.event.mediation !== "native" || !enabledSet.has(message.event.name) || activeNative.get(message.event.callId) !== message.event.name)) return;
+                if (message.event.type === "tool_call_end") {
+                  activeNative.delete(message.event.callId);
+                  questions.delete(message.event.callId);
+                }
                 if (message.event.type === "text_delta") text += message.event.text;
                 if (message.event.type === "reasoning_delta") reasoning += message.event.text;
                 if (message.event.type === "usage") usage = message.event.usage;
@@ -676,7 +682,9 @@ export class OpenCodeRuntime {
                   send({ type: "answer", callId: message.callId, answer });
                   return;
                 }
-                if (called.has(message.callId)) throw new OpenCodeError("provider_error", "OpenCode reused a tool call id.");
+                const additionalPermission = message.type === "approval" &&
+                  activeNative.has(message.callId) && activeNative.get(message.callId) === message.name;
+                if (called.has(message.callId) && !additionalPermission) throw new OpenCodeError("provider_error", "OpenCode reused a tool call id.");
                 called.add(message.callId);
                 if (message.type === "approval") {
                   let approved = false;
@@ -685,7 +693,7 @@ export class OpenCodeRuntime {
                     typeof message.name === "string" && message.name.trim().length > 0 &&
                     typeof message.input === "object" && message.input !== null && !Array.isArray(message.input);
                   if (validApproval && enabledSet.has(message.name) && options.requestApproval && !signal.aborted) {
-                    safeCallback(options.onEvent, {
+                    if (!additionalPermission) safeCallback(options.onEvent, {
                       type: "tool_call_start", callId: message.callId, name: message.name, input: message.input, mediation: "native",
                     });
                     approvalStarted = true;
@@ -700,7 +708,10 @@ export class OpenCodeRuntime {
                     }
                   }
                   // A rejected ACP permission can interrupt the turn before tool completion.
-                  if (approved !== true && approvalStarted && !signal.aborted) {
+                  if (approved && !signal.aborted) activeNative.set(message.callId, message.name);
+                  if (!approved && (approvalStarted || additionalPermission) && !signal.aborted) {
+                    activeNative.delete(message.callId);
+                    questions.delete(message.callId);
                     safeCallback(options.onEvent, {
                       type: "tool_call_end", callId: message.callId, name: message.name, mediation: "native",
                       result: validToolFailure("TOOL_PERMISSION_DENIED", "Windline denied this native tool call."),

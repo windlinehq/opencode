@@ -225,7 +225,7 @@ it("sends trusted system text once and does not echo unsupported reasoning effor
   }
 });
 
-it("routes native approval requests with the raw tool ID and fails closed on malformed input", async () => {
+it("asks again for additional native permissions on one ID and denies malformed input", async () => {
   const decisions: unknown[] = [];
   const approvalMetadata: Array<Record<string, unknown> | undefined> = [];
   let callbackCount = 0;
@@ -242,6 +242,8 @@ it("routes native approval requests with the raw tool ID and fails closed on mal
     register((message, send) => {
       decisions.push(message);
       if (decisions.length === 1) {
+        emit({ type: "approval", callId: "native-call-1", name: "read_file", input: { path: "second.txt" } });
+      } else if (decisions.length === 2) {
         emit({ type: "approval", callId: "native-call-malformed", name: "read_file", input: [] });
       } else {
         send({ type: "done", reply: { kind: "run", nativeId: "native-session", result: { reason: "stop", text: "Finished." } } });
@@ -256,14 +258,15 @@ it("routes native approval requests with the raw tool ID and fails closed on mal
       requestApproval: async ({ metadata }) => {
         callbackCount += 1;
         approvalMetadata.push(metadata);
-        return true;
+        return callbackCount === 1;
       },
     });
     expect(result.reason).toBe("stop");
-    expect(callbackCount).toBe(1);
+    expect(callbackCount).toBe(2);
     expect(approvalMetadata[0]).toMatchObject({ provider: PROVIDER, toolName: "read_file", nativeTool: "read_file" });
     expect(decisions).toEqual([
       { type: "decision", callId: "native-call-1", approved: true },
+      { type: "decision", callId: "native-call-1", approved: false },
       { type: "decision", callId: "native-call-malformed", approved: false },
     ]);
   } finally {
