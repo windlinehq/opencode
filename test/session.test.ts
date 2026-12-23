@@ -644,3 +644,26 @@ it("carries legacy files when compaction resumes a turn with native tools opted 
     });
   });
 });
+
+it("does not treat a summary excluded by history budget as already imported", async () => {
+  await withTempDir(async dataDir => {
+    const marker: HandoffEntry = {
+      ...entry("summary", 1, "assistant", [{ type: "compaction", owner: "harness",
+        provider: PROVIDER, coversThroughMessageId: "old", summary: "huge summary ".repeat(3000) }],
+        { provider: PROVIDER, model: MODEL, runId: "limited" }), kind: "compaction",
+    };
+    const prompt = entry("two", 2, "user");
+    const first = makeHandoff([marker, prompt], "limited", "two");
+    await withSession(sessionArgs(dataDir, runRequest(first)), async session => {
+      expect(JSON.stringify(session.prompt)).not.toContain("huge summary");
+      await writeFile(session.dbPath, "");
+      await session.commit("rebuilt");
+    });
+    const follow = makeHandoff([marker, prompt, entry("three", 3, "user")], "limited", "three");
+    const args = sessionArgs(dataDir, runRequest(follow));
+    await withSession({ ...args, config: { handoffTokenCap: 64_000 } }, async session => {
+      expect(session.resume).toBeUndefined();
+      expect(JSON.stringify(session.prompt).includes("huge summary")).toBe(true);
+    });
+  });
+});

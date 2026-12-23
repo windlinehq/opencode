@@ -175,6 +175,11 @@ export async function withSession<T>(
           ...(active.currentInput ? { input: active.currentInput } : {}),
           ...(missed === undefined ? {} : { missed }),
         });
+        // seen tracks the canonical handoff, including entries omitted for budget.
+        // A warm session can only reuse a summary it actually received.
+        if (active.fresh && active.record && built.imported[0]?.kind === "compaction") {
+          active.record.importedSummaryId = built.imported[0].id;
+        }
         active.prompt = built.prompt;
         active.currentInput = built.currentInput;
         active.budgetContextWindow = contextWindow;
@@ -245,6 +250,9 @@ export async function withSession<T>(
           const inherited = active.record?.compactions ?? previous?.compactions ?? [];
           const record = makeRecord(active.dbPath, req, compatibility, reqSystemPromptHash, reqToolsHash);
           record.nativeId = nativeId;
+          if (active.record?.importedSummaryId && active.record.importedSummaryId === entries[0]?.id) {
+            record.importedSummaryId = active.record.importedSummaryId;
+          }
           record.seen = entries.map(({ id, hash }) => ({ id, hash }));
           record.served = appendUnique(active.record?.served ?? previous?.served ?? [], runId, MAX_SERVED_RUNS);
           record.compactions = inherited;

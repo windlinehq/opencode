@@ -32,6 +32,7 @@ export type SessionRecord = {
   contextWindow?: number;
   lastSeenEntryId?: string;
   awaitingCompactionMarker?: boolean;
+  importedSummaryId?: string;
   pending?: string;
   updatedAt: number;
 };
@@ -483,7 +484,7 @@ function compactionsCompatible(
     if (matchesOwnCompaction(record, entry, provider)) continue;
     // A rebuilt session has seen the leading summary but did not produce it.
     // Only accept that exact historical boundary, never a new or opaque marker.
-    if (index === 0 && record.seen[0]?.id === entry.id && entry.kind === "compaction" &&
+    if (index === 0 && record.importedSummaryId === entry.id && record.seen[0]?.id === entry.id && entry.kind === "compaction" &&
         entry.parts.filter(part => part.type === "compaction").length === 1 &&
         entry.parts.some(part => part.type === "compaction" && part.owner === "harness" &&
           part.provider === provider && typeof part.summary === "string" && part.summary.trim().length > 0)) continue;
@@ -565,6 +566,7 @@ function parseRecord(value: unknown, root: string): SessionRecord | undefined {
     ...(value.contextWindow === undefined ? {} : { contextWindow: value.contextWindow }),
     ...(value.lastSeenEntryId === undefined ? {} : { lastSeenEntryId: value.lastSeenEntryId }),
     ...(value.awaitingCompactionMarker === undefined ? {} : { awaitingCompactionMarker: value.awaitingCompactionMarker }),
+    ...(value.importedSummaryId === undefined ? {} : { importedSummaryId: value.importedSummaryId }),
     ...(value.pending === undefined ? {} : { pending: value.pending }),
     updatedAt: value.updatedAt,
   };
@@ -583,6 +585,7 @@ function validRecordShape(value: unknown): value is SessionRecord {
     optionalFinite(value.contextTokens) && optionalFinite(value.contextWindow) &&
     (value.lastSeenEntryId === undefined || typeof value.lastSeenEntryId === "string") &&
     (value.awaitingCompactionMarker === undefined || typeof value.awaitingCompactionMarker === "boolean") &&
+    (value.importedSummaryId === undefined || (typeof value.importedSummaryId === "string" && value.importedSummaryId.length <= MAX_STRING)) &&
     (value.pending === undefined || typeof value.pending === "string") &&
     typeof value.updatedAt === "number" && Number.isFinite(value.updatedAt) && value.updatedAt >= 0;
 }
