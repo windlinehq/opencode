@@ -153,10 +153,11 @@ export async function withSession<T>(
       }
     }
 
-    // Only migrate a legacy directory when the project and execution context match.
-    const privateWorkspace = ephemeral ? undefined : await cache.workspace(
-      key, req.workspaceDir ?? "", previous?.compatibility === compatibility ? previous.dbPath : undefined,
-    );
+    // A resumed compaction may have matched the prior turn's native-tool opt-out.
+    // An unavailable compaction must not create an empty migration destination.
+    const legacyDb = (active.resume || previous?.compatibility === compatibility) ? previous?.dbPath : undefined;
+    const privateWorkspace = ephemeral || (isCompact && !active.resume) ? undefined
+      : await cache.workspace(key, req.workspaceDir ?? "", legacyDb);
     const makePrepared = async (): Promise<PreparedSession> => {
       if (!active.prompt && !isCompact) {
         const contextWindow = active.record?.contextWindow ?? await lookupContextWindow() ?? DEFAULT_CONTEXT_WINDOW;

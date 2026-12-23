@@ -622,3 +622,25 @@ it("carries a compatible legacy workspace out of the disposable DB directory", a
     });
   });
 });
+
+it("carries legacy files when compaction resumes a turn with native tools opted out", async () => {
+  await withTempDir(async dataDir => {
+    const original = entry("old", 1, "user");
+    await primeSession(dataDir, makeHandoff([original], "legacy", "old"));
+    const cache = new SessionCache(dataDir);
+    const record = (await cache.get(cacheKey("legacy")))!;
+    const legacy = join(dirname(record.dbPath), "workspace");
+    await mkdir(legacy);
+    await writeFile(join(legacy, "design.md"), "original");
+    const oldPath = await cache.workspace(cacheKey("legacy"), "");
+    await rm(oldPath, { recursive: true });
+    const req: InferenceCompactRequest = {
+      model: MODEL, runId: "compact-run", trigger: "manual", handoff: makeHandoff([original], "legacy"),
+    };
+    await withSession({ ...sessionArgs(dataDir, req), nativeTools: ["read"] }, async session => {
+      expect(session.resume).toBe("native-1");
+      expect(await readFile(join(session.privateWorkspace!, "design.md"), "utf8")).toBe("original");
+      return { status: "unavailable" as const };
+    });
+  });
+});
