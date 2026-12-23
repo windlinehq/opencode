@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import type {
@@ -539,3 +539,86 @@ function cacheKey(sessionId: string): string {
 function stableHash(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
 }
+it("resumes after a failed compacted turn and a successful rebuild with its summary", async () => {
+  await withTempDir(async dataDir => {
+    const first = entry("one", 1, "user");
+    const id = "compact-recovery";
+    await primeSession(dataDir, makeHandoff([first], id, first.id));
+    const second = entry("two", 2, "user");
+    const args = sessionArgs(dataDir, runRequest(makeHandoff([first, second], id, second.id), "limited"));
+    await withSession(args, async session => {
+      expect(session.resume).toBe("native-1");
+      await session.compacted("prior summary");
+      await session.invalidate();
+    });
+    const marker: HandoffEntry = {
+      ...entry("summary", 1, "assistant", [{ type: "compaction", owner: "harness",
+        provider: PROVIDER, coversThroughMessageId: first.id, summary: "prior summary" }],
+        { provider: PROVIDER, model: MODEL, runId: "limited" }), kind: "compaction",
+    };
+    const third = entry("three", 3, "user");
+    let rebuilt = "";
+    await withSession(sessionArgs(dataDir, runRequest(makeHandoff([marker, second, third], id, third.id), "rebuild")), async session => {
+      expect(session.resume).toBeUndefined();
+      rebuilt = session.dbPath;
+      await writeFile(rebuilt, "");
+      await session.commit("rebuilt");
+    });
+    const next = entry("four", 4, "user");
+    const follow = makeHandoff([marker, second, third, next], id, next.id);
+    await withSession(sessionArgs(dataDir, runRequest(follow, "follow")), async session => {
+      expect(session.resume).toBe("rebuilt");
+      expect(session.dbPath).toBe(rebuilt);
+      await session.commit("rebuilt");
+    });
+    const record = await new SessionCache(dataDir).get(cacheKey(id));
+    const changed = makeHandoff([{ ...marker, hash: "changed" }, second, third, next], id);
+    expect(canResume(record!, changed, record!.compatibility)).toBe(false);
+  });
+});
+
+it("keeps conversation files across invalidation and fallback, isolated from other projects and sessions", async () => {
+  await withTempDir(async dataDir => {
+    const input = entry("first", 1, "user");
+    const args = (id: string, workspaceDir: string) => sessionArgs(dataDir, {
+      ...runRequest(makeHandoff([input], id, input.id)), workspaceDir,
+    });
+    let path = "";
+    let db = "";
+    await withSession(args("s", "project"), async session => {
+      path = session.privateWorkspace!;
+      db = session.dbPath;
+      await writeFile(join(path, "design.md"), "draft");
+      await session.invalidate();
+    });
+    await withSession(args("s", "project"), async session => {
+      expect(session.dbPath).not.toBe(db);
+      expect(session.privateWorkspace).toBe(path);
+      const replacement = await session.fallback();
+      expect(replacement.privateWorkspace).toBe(path);
+      expect(await readFile(join(path, "design.md"), "utf8")).toBe("draft");
+    });
+    for (const other of [args("other", "project"), args("s", "other")]) {
+      await withSession(other, async session => { expect(session.privateWorkspace).not.toBe(path); });
+    }
+  });
+});
+
+it("carries a compatible legacy workspace out of the disposable DB directory", async () => {
+  await withTempDir(async dataDir => {
+    const original = entry("old", 1, "user");
+    await primeSession(dataDir, makeHandoff([original], "legacy", original.id));
+    const cache = new SessionCache(dataDir);
+    const record = (await cache.get(cacheKey("legacy")))!;
+    const legacy = join(dirname(record.dbPath), "workspace");
+    await mkdir(legacy);
+    await writeFile(join(legacy, "design.md"), "original");
+    const next = makeHandoff([original, entry("next", 2, "user")], "legacy", "next");
+    const oldPath = await cache.workspace(cacheKey("legacy"), "");
+    await rm(oldPath, { recursive: true });
+    await withSession(sessionArgs(dataDir, runRequest(next)), async session => {
+      expect(session.resume).toBe("native-1");
+      expect(await readFile(join(session.privateWorkspace!, "design.md"), "utf8")).toBe("original");
+    });
+  });
+});

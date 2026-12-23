@@ -58,7 +58,7 @@ export async function runAcpJob(job: Job, options: Options): Promise<Reply> {
     ? serveTools(options.toolBridge, options.signal)
     : undefined;
   if (mcp) Object.assign(permission, { "windline_*": "allow" });
-  const cwd = join(dirname(db), "workspace");
+  const cwd = process.env.WINDLINE_OPENCODE_WORKSPACE ?? join(dirname(db), "workspace");
   const system = job.kind === "run" ? job.systemPrompt : undefined;
   const inlineSystem = system && !/\{(env|file):/i.test(system) ? system : undefined;
   // Materialize only this job's providers. The parent removes the private XDG tree on exit.

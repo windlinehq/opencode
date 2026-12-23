@@ -26,6 +26,7 @@ export interface SessionConfig {
 
 export interface PreparedSession {
   dbPath: string;
+  privateWorkspace?: string;
   resume?: string;
   prompt?: Prompt;
   fallback(): Promise<PreparedSession>;
@@ -59,6 +60,7 @@ export async function withSession<T>(
     config: SessionConfig;
     nativeTools?: readonly string[];
     getContextWindow?: () => Promise<number | undefined>;
+    onRebuild?: (reason: string) => void;
   },
   fn: (session: PreparedSession) => Promise<T>,
 ): Promise<T> {
@@ -137,11 +139,24 @@ export async function withSession<T>(
           fresh: false,
         };
       } else {
+        if (previous || handoff?.previous) {
+          const reason = !previous ? "no reusable cache record"
+            : previous.model !== req.model || previous.effort !== requestEffort ? "model or effort changed"
+            : previous.systemPromptHash !== reqSystemPromptHash ? "system prompt changed"
+            : previous.toolsHash !== reqToolsHash ? "tool catalog changed"
+            : previous.compatibility !== compatibility ? "workspace or native tools changed"
+            : "history or compaction boundary changed";
+          args.onRebuild?.(reason);
+        }
         active = { dbPath: await cache.allocateDbPath(key), fresh: true };
         active.record = makeRecord(active.dbPath, req, compatibility, reqSystemPromptHash, reqToolsHash);
       }
     }
 
+    // Only migrate a legacy directory when the project and execution context match.
+    const privateWorkspace = ephemeral ? undefined : await cache.workspace(
+      key, req.workspaceDir ?? "", previous?.compatibility === compatibility ? previous.dbPath : undefined,
+    );
     const makePrepared = async (): Promise<PreparedSession> => {
       if (!active.prompt && !isCompact) {
         const contextWindow = active.record?.contextWindow ?? await lookupContextWindow() ?? DEFAULT_CONTEXT_WINDOW;
@@ -184,6 +199,7 @@ export async function withSession<T>(
 
       return {
         dbPath: active.dbPath,
+        ...(privateWorkspace ? { privateWorkspace } : {}),
         ...(active.resume ? { resume: active.resume } : {}),
         ...(active.prompt ? { prompt: active.prompt } : {}),
         fallback: async () => {

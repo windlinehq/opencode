@@ -151,6 +151,27 @@ export class SessionCache {
     }
   }
 
+  // A disposable native database must never own a conversation's files.
+  async workspace(key: string, project: string, legacyDb?: string): Promise<string> {
+    await this.ensureInitialized();
+    this.validateKey(key);
+    const root = join(this.dataDir, "workspaces");
+    await ensurePrivateDirectory(root);
+    const name = createHash("sha256").update(JSON.stringify([key, project])).digest("hex");
+    const path = join(root, name);
+    if (legacyDb && !(await lstat(path).catch(ignoreMissing))) {
+      await assertNativePath(legacyDb, this.nativeRoot(key));
+      const legacy = join(dirname(legacyDb), "workspace");
+      const old = await lstat(legacy).catch(ignoreMissing);
+      if (old) {
+        await assertDirectory(legacy);
+        await rename(legacy, path);
+      }
+    }
+    await ensurePrivateDirectory(path);
+    return path;
+  }
+
   async allocateDbPath(key: string): Promise<string> {
     await this.ensureInitialized();
     const root = this.nativeRoot(key);
@@ -458,7 +479,14 @@ function compactionsCompatible(
     const entry = entries[index]!;
     if (!hasCompactionPart(entry)) continue;
     if (index === 0 && record.awaitingCompactionMarker && leadingMatchesMostRecent) continue;
-    if (seenHashById.get(entry.id) === entry.hash && matchesOwnCompaction(record, entry, provider)) continue;
+    if (seenHashById.get(entry.id) !== entry.hash) return false;
+    if (matchesOwnCompaction(record, entry, provider)) continue;
+    // A rebuilt session has seen the leading summary but did not produce it.
+    // Only accept that exact historical boundary, never a new or opaque marker.
+    if (index === 0 && record.seen[0]?.id === entry.id && entry.kind === "compaction" &&
+        entry.parts.filter(part => part.type === "compaction").length === 1 &&
+        entry.parts.some(part => part.type === "compaction" && part.owner === "harness" &&
+          part.provider === provider && typeof part.summary === "string" && part.summary.trim().length > 0)) continue;
     return false;
   }
   return true;

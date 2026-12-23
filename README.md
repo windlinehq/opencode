@@ -206,6 +206,10 @@ Windline uses an explicit list of mediated native tools (`read`, `glob`, `grep`,
 
 ## Sessions, media, and compaction
 
+After a failed turn, a fresh session can import a previous OpenCode compaction summary. Later turns may reuse that session only while the leading summary has the same entry ID and hash and the rest of the handoff remains compatible. New or changed summaries still require reconciliation. Rebuild warnings identify the failed check without logging prompt contents.
+
+For persistent conversations, the ACP working directory lives under the plugin data directory in `workspaces/<digest>`. It is scoped to the conversation, user, authentication fingerprint and project path. A compatible legacy workspace moves there on first use if the destination is absent. Rebuilding a native database does not remove these files. One-shot requests still use disposable directories. The session cache TTL applies to native databases. Persistent workspace files remain until removed by the operator. Keep project deliverables in the project itself.
+
 The adapter resumes an OpenCode session only when its model, workspace, system prompt, tool definitions, and Windline handoff still match. Otherwise it starts a new native session and imports selected whole handoff entries in transcript order. The history cap defaults to 16,000 tokens and is bounded by the model context window, leaving room for new input. Omitted entry IDs are listed in the handoff header; imported history is marked untrusted. Earlier attachment bytes are not replayed and appear only as labels.
 
 Current-turn image and file attachments are forwarded as ACP image or embedded resource blocks. Each attachment is limited to 20 MiB. The model and provider must support the attachment's media type. Only current-turn media bytes are sent.

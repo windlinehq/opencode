@@ -608,6 +608,7 @@ export class OpenCodeRuntime {
         opts: sessionOptions,
         authKey: auth.fingerprint,
         config: policy.session,
+        onRebuild: reason => this.warn("Rebuilding OpenCode session: " + reason + "."),
         nativeTools: enabled,
         getContextWindow: async () => {
           const modelId = modelWithoutVariant(req.model);
@@ -645,6 +646,7 @@ export class OpenCodeRuntime {
           return runIsolated(job, {
             dataDir: this.context!.dataDir,
             dbPath: session.dbPath,
+            privateWorkspace: session.privateWorkspace,
             workspaceDir: req.workspaceDir,
             signal,
             onMessage: async (message, send) => {
@@ -838,6 +840,7 @@ export class OpenCodeRuntime {
           const reply = await runIsolated({ kind: "compact", auth, disableOpenCodeTools: policy.disableOpenCodeTools, disabledTools: policy.disabledTools, model: req.model, resume: session.resume }, {
             dataDir: this.context!.dataDir,
             dbPath: session.dbPath,
+            privateWorkspace: session.privateWorkspace,
             workspaceDir: req.workspaceDir,
             signal: controller!.signal,
             onMessage: (message, send) => {

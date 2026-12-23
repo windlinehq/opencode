@@ -11,6 +11,7 @@ type Child = ReturnType<typeof Bun.spawn>;
 export interface IsolatedRunOptions {
   dataDir: string;
   dbPath?: string;
+  privateWorkspace?: string;
   workspaceDir?: string;
   signal: AbortSignal;
   onMessage(message: Extract<FromChild, { type: "event" | "call" | "approval" | "question" }>, send: (message: ToChild) => void): void | Promise<void>;
@@ -175,7 +176,10 @@ export async function runIsolated(job: Job, options: IsolatedRunOptions): Promis
       child = Bun.spawn({
         cmd: [process.execPath, workerPath],
         cwd,
-        env: emptyEnvironment(root, absoluteDbPath),
+        env: {
+          ...emptyEnvironment(root, absoluteDbPath),
+          ...(options.privateWorkspace ? { WINDLINE_OPENCODE_WORKSPACE: options.privateWorkspace } : {}),
+        },
         stdin: "ignore",
         stdout: "ignore",
         stderr: "ignore",
