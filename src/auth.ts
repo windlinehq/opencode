@@ -78,7 +78,7 @@ export function validateOpenCodeBaseURL(value: unknown, providerID: string): str
   return url.toString().replace(/\/$/, "");
 }
 
-function parseSecretReference(value: unknown): { id: string; provider?: string } {
+export function parseSecretReference(value: unknown): { id: string; provider?: string } {
   if (typeof value !== "string") inferenceError("invalid_request", "apiKeySecret must be a secret reference.");
   const match = /^secret:([^:]+)(?::([^:]+))?$/.exec(value);
   if (!match) inferenceError("invalid_request", "apiKeySecret must use secret:<id> or secret:<id>:<provider>.");
@@ -438,6 +438,11 @@ async function resolveProvider(
     return undefined;
   }
   return { apiKey, ...(baseURL ? { baseURL } : {}) };
+}
+
+export async function credentialAvailable(context: PluginContext, id: string, config: Readonly<Record<string, unknown>>): Promise<boolean> {
+  const entry = record(record(config.providers)?.[id]);
+  return Boolean(await resolveProvider(context, id, entry, process.env, false));
 }
 
 /** Resolves configured and CLI-managed provider credentials without returning their source values in metadata. */

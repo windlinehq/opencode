@@ -119,7 +119,7 @@ async function availableProviderIds(
   return [...ids].sort((a, b) => a.localeCompare(b));
 }
 
-function storedActionId(action: "set" | "clear", providerId: string): string {
+export function storedActionId(action: "set" | "clear", providerId: string): string {
   const suffix = createHash("sha256").update(providerId, "utf8").digest("hex");
   return `key-${action}-${suffix}`;
 }

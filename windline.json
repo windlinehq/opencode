@@ -118,6 +118,7 @@
       },
       "providers": {
         "type": "object",
+        "x-windline": { "setup": true },
         "additionalProperties": {
           "type": "object",
           "properties": {

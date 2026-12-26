@@ -20,7 +20,7 @@ export function importedProviders(config: unknown): Record<string, Provider> {
 }
 
 // Import only compatible model definitions. Never execute plugins or inherit host permissions.
-export async function importProvider(context: PluginContext, file: string, id: string, token: string): Promise<void> {
+export async function readProviderProfile(file: string, id: string): Promise<{ entry: Provider; key: unknown }> {
   if (!isOpenCodeProviderId(id)) throw new Error("Invalid provider");
   const source: unknown = JSON.parse(await readFile(file, "utf8"));
   const providerTable = isRecord(source) && isRecord(source.provider) ? source.provider : {};
@@ -44,9 +44,12 @@ export async function importProvider(context: PluginContext, file: string, id: s
   if (!name.trim() || name.length > 500 || /[\u0000-\u001f\u007f-\u009f]/.test(name)) throw new Error("Invalid provider name");
   const entry: Provider = { npm: raw.npm, name, options: { baseURL }, models };
   if (/\{(env|file):/i.test(JSON.stringify(entry))) throw new Error("Unsupported interpolation");
+  return { entry, key: rawOptions.apiKey };
+}
 
+export async function importProvider(context: PluginContext, file: string, id: string, token: string): Promise<void> {
+  const { entry, key } = await readProviderProfile(file, id);
   const current = context.config.get();
-  const key = rawOptions.apiKey;
   if (key !== undefined && !Object.hasOwn(Object(current.providers), id)) {
     if (typeof key !== "string" || key.includes("{")) throw new Error("Expected literal key");
     await storeOpenCodeApiKey(context, id, key);

@@ -1,17 +1,22 @@
-import { importProvider } from "./profile.js";
+import { importedProviders, importProvider, readProviderProfile } from "./profile.js";
 import { createInterface } from "node:readline";
-import type { CliDocSpec, ModelInfo, PluginCliHost, PluginContext, PluginRunInvocation } from "@windline/sdk";
+import type { CliDocSpec, ConfigPatch, ConfigRecord, ModelInfo, PluginCliHost, PluginContext, PluginRunInvocation } from "@windline/sdk";
+import { storedActionId } from "./config.js";
 import {
+  credentialAvailable,
   hasCredentialSource,
   migrateSecrets,
   isOpenCodeProviderId,
   openCodeAuthInternals,
+  parseSecretReference,
   removeOpenCodeApiKey,
   resolveAuth,
   storeOpenCodeApiKey,
+  validateOpenCodeBaseURL,
 } from "./auth.js";
 
 const USAGE = `Usage
+  windline plugin opencode setup
   windline plugin opencode migrate-secrets
   windline plugin opencode import <provider-id> <opencode.json>
   windline plugin opencode login <provider-id>
@@ -31,6 +36,7 @@ export const opencodeCliDoc: CliDocSpec = {
       { name: "migrate-secrets", hint: "Migrate stored provider keys to secret storage" },
     ] },
     { title: "Provider setup", commands: [
+      { name: "setup", hint: "Choose free models, configure credentials, or import a provider", tip: "Run in a terminal." },
       { name: "import", hint: "Import a provider from opencode.json", args: "<provider-id> <opencode.json>" },
       { name: "models", hint: "List available OpenCode models", args: "[--json]" },
     ] },
@@ -144,8 +150,135 @@ async function promptProvider(cli: PluginCliHost): Promise<string> {
   return cli.prompts.text("OpenCode provider ID", { validate: (value) => isOpenCodeProviderId(value) ? undefined : "Enter a valid provider ID." });
 }
 
+type SetupInvocation = PluginRunInvocation & { readonly setupConfig?: { patch(input: ConfigPatch): Promise<void> } };
+
+async function setup(invocation: SetupInvocation, cli: PluginCliHost, models: () => Promise<ModelInfo[]>): Promise<number> {
+  const { context, token, setupConfig } = invocation;
+  const { prompts, io } = cli;
+  const path = await prompts.select("OpenCode setup", [
+    { value: "free", label: "Use OpenCode free models" },
+    { value: "status", label: "Check a provider's credential" },
+    { value: "login", label: "Store an API key securely" },
+    { value: "reference", label: "Set an environment or Windline secret reference" },
+    { value: "import", label: "Import a compatible provider definition" },
+    { value: "exit", label: "Exit" },
+  ]);
+  if (path === "exit") return 0;
+  if (path === "free") {
+    const { disabledProviders } = context.config.get();
+    if (Array.isArray(disabledProviders) && disabledProviders.includes("opencode")) {
+      io.out("The opencode provider is disabled. Review disabledProviders in OpenCode settings.");
+    } else {
+      io.out("OpenCode free models can be used without signing in. Run windline plugin opencode models to check the catalog.");
+    }
+    return 0;
+  }
+  if (path === "reference" && !setupConfig) {
+    io.err("Update Windline Core to save credential references here, or set apiKeyEnv or apiKeySecret under the provider in config.toml.");
+    return 1;
+  }
+  const id = await promptProvider(cli);
+  if (!isOpenCodeProviderId(id)) return cli.printUsageError("Enter a valid provider ID.", opencodeCliDoc, ["setup"]);
+  const verify = async (config = context.config.get()) => {
+    if (Array.isArray(config.disabledProviders) && config.disabledProviders.includes(id)) {
+      io.out("This provider is disabled. Review disabledProviders in OpenCode settings.");
+      return 0;
+    }
+    try {
+      printStatus([{ providerID: id, configured: await credentialAvailable(context, id, config) }], false, cli);
+      return 0;
+    } catch (error) {
+      io.err(safeErrorMessage(error));
+      return 1;
+    }
+  };
+  const saved = () => {
+    io.out("Run windline plugin opencode models to check the catalog.");
+    io.out("If the runtime is running, use windline plugin reload opencode to refresh it. Otherwise start it with windline runtime.");
+  };
+  if (path === "status") return verify();
+  if (path === "import") {
+    const config = await context.config.describe(token, context.name);
+    const file = await prompts.text("Path to a trusted opencode.json", {
+      validate: (value) => value.trim() ? undefined : "Enter a path.",
+    });
+    const { entry, hasCredential } = await readProviderProfile(file, id)
+      .then(({ entry, key }) => ({ entry, hasCredential: key !== undefined }));
+    const current = importedProviders(config.values);
+    const origin = new URL(entry.options.baseURL).origin;
+    const edit = Object.hasOwn(current, id) ? "Replace" : "Import";
+    if (!await prompts.confirm(`${edit} model definitions for ${id} from ${origin}? Use an endpoint you trust with your key and requests.`, false)) return 0;
+    await context.config.patch(token, context.name, config.revision, { importedProviders: { ...current, [id]: entry } });
+    io.out("Saved the provider definition.");
+    if (hasCredential) io.out("The source file has a credential field. Configure credentials separately through setup.");
+    const verified = await verify();
+    saved();
+    return verified;
+  }
+  let proposed: ConfigRecord | undefined;
+  if (path === "login") {
+    if (isConfiguredCredential(context, id)) {
+      io.out("This provider uses a configured credential. Choose the reference or status option to review it.");
+      return verify();
+    }
+    const config = await context.config.describe(token, context.name);
+    const actionId = storedActionId("set", id);
+    if (!await prompts.confirm(`Store or replace the plugin-managed API key for ${id}?`, false)) return 0;
+    if (config.actions?.some((action) => action.id === actionId && !action.disabled)) {
+      const key = await readSecretInput(cli);
+      if (!key) { io.err("No API key was provided."); return 1; }
+      await context.config.action(token, context.name, config.revision, actionId, { apiKey: key }, true);
+      io.out(`Stored an API key for ${id}.`);
+    } else {
+      const code = await runCli({ ...invocation, args: ["login", id] }, models);
+      if (code) return code;
+    }
+  } else {
+    const current = context.config.get();
+    const providers = current.providers;
+    const entries = (isObject(providers) ? providers : {}) as ConfigPatch;
+    if (Object.entries(entries).some(([other, entry]) => other !== id && isObject(entry) && Object.hasOwn(entry, "apiKey"))) {
+      io.err("Another provider uses a literal key. Edit this provider's reference directly in config.toml.");
+      return 1;
+    }
+    const source = await prompts.select("Where should Windline get the key?", [
+      { value: "apiKeyEnv", label: "Environment variable name" },
+      { value: "apiKeySecret", label: "Windline secret reference" },
+    ] as const);
+    const validate = (value: string) => {
+      if (source === "apiKeyEnv") return /^[A-Za-z_][A-Za-z0-9_]*$/.test(value) ? undefined : "Enter a variable name.";
+      try {
+        parseSecretReference(value);
+        if (!/[\s\x00-\x1f\x7f-\x9f]/.test(value)) return undefined;
+      } catch { /* Explain the required format below. */ }
+      return "Use secret:<id> or secret:<id>:<secret-provider>.";
+    };
+    const reference = await prompts.text(source === "apiKeyEnv" ? "Environment variable name" : "Windline secret reference", { validate });
+    if (validate(reference)) return cli.printUsageError("Enter a valid reference.", opencodeCliDoc, ["setup"]);
+    const prior = entries[id];
+    const existing = isObject(prior) ? prior : {};
+    const alternate = source === "apiKeyEnv" ? "apiKeySecret" : "apiKeyEnv";
+    if (existing[source] === reference && existing[alternate] === undefined && existing.apiKey === undefined) {
+      io.out("This reference is already saved.");
+      return verify();
+    }
+    const baseURL = typeof existing.baseURL === "string" ? existing.baseURL : undefined;
+    validateOpenCodeBaseURL(baseURL, id);
+    if (!await prompts.confirm(`Use this ${source === "apiKeyEnv" ? "environment variable" : "secret reference"} for ${id}?`, false)) return 0;
+    const next = { ...entries, [id]: { ...(baseURL && { baseURL }), [source]: reference } };
+    await setupConfig!.patch({ providers: next });
+    proposed = { ...current, providers: next };
+    io.out("Saved the credential reference.");
+    if (source === "apiKeyEnv") io.out("Make the variable available to the runtime process.");
+    else io.out("Grant the OpenCode plugin access to the referenced secret.");
+  }
+  const verified = await verify(proposed);
+  saved();
+  return verified;
+}
+
 /** Implements the provider's login, logout, status, and catalog commands. API keys are read from stdin unless interactive. */
-export async function runCli(invocation: PluginRunInvocation, models: () => Promise<ModelInfo[]>): Promise<number> {
+export async function runCli(invocation: SetupInvocation, models: () => Promise<ModelInfo[]>): Promise<number> {
   const context = invocation.context;
   const cli = invocation.cli;
   let args = [...invocation.args];
@@ -169,6 +302,20 @@ export async function runCli(invocation: PluginRunInvocation, models: () => Prom
     }
     const [command, ...rest] = args;
     if (!command) { out(cli, USAGE); return 0; }
+    if (command === "setup") {
+      if (rest.length || !cli?.interactive || invocation.userId !== "root") {
+        const message = "Run windline plugin opencode setup without arguments in a local terminal.";
+        if (cli) return cli.printUsageError(message, opencodeCliDoc, ["setup"]);
+        err(cli, message);
+        return 2;
+      }
+      try { return await setup(invocation, cli, models); }
+      catch (error) {
+        if (cli.isCancelled(error)) return cli.printError(error);
+        err(cli, "Could not complete OpenCode setup. Check the provider settings, credential access or import file, then rerun setup for the latest configuration.");
+        return 1;
+      }
+    }
     if (command === "migrate-secrets") {
       if (rest.length) return usageFailure(cli, "Check the arguments for migrate-secrets.", ["migrate-secrets"]);
       try { out(cli, `Migrated credentials: ${await migrateSecrets(context)}`); return 0; }

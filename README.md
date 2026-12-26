@@ -15,6 +15,10 @@ windline plugin opencode models
 
 OpenCode free models can be selected without login. Upstream free usage limits still apply. A private profile can receive a different quota response from your personal OpenCode CLI.
 
+Run `windline plugin opencode setup` in a local terminal to use the free catalog, check a provider's credential, store a key through a hidden prompt, or configure an environment variable or Windline secret reference. Setup asks before saving. A credential check reports local availability. Use `windline plugin opencode models` to check the catalog, and reload OpenCode if a running Windline instance needs the new settings.
+
+Setup can also import an OpenAI-compatible provider definition from a trusted `opencode.json`. It saves the endpoint and model definitions. Configure the credential separately through setup. Saving references from setup requires Core with local setup config support. You can also configure references in `config.toml` as shown below.
+
 To import an OpenAI-compatible provider from a trusted OpenCode JSON file, replace `cpa` with its provider ID.
 
 ```sh

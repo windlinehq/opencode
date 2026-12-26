@@ -1,11 +1,12 @@
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CliPrompts, ModelInfo, PluginCliHost, PluginContext, PluginRunInvocation } from "@windline/sdk";
 import { createPluginCliHost } from "@windline/core";
 import { runCli } from "../src/cli.js";
+import { storedActionId } from "../src/config.js";
 
 const roots: string[] = [];
 const output = { stdout: [] as string[], stderr: [] as string[], prompt: "" };
@@ -73,6 +74,117 @@ afterEach(async () => {
 });
 
 describe("OpenCode plugin CLI", () => {
+  it("uses the credential action only after confirmation and keeps its input private", async () => {
+    const root = await mkdtemp(join(tmpdir(), "windline-opencode-setup-"));
+    roots.push(root);
+    const pluginContext = context(root);
+    const actionId = storedActionId("set", "openai");
+    const secret = "private-setup-fixture";
+    let confirmed = false;
+    let promptsForKey = 0;
+    let writes = 0;
+    Object.assign(pluginContext.config, {
+      async describe() { return { revision: 7, actions: [{ id: actionId }] }; },
+      async action(...args: unknown[]) {
+        expect(args).toEqual(["fixture-token", "windline-opencode", 7, actionId, { apiKey: secret }, true]);
+        writes++;
+      },
+    });
+    const prompts: CliPrompts = {
+      async select<T extends string>() { return "login" as T; },
+      async text() { return "openai"; },
+      async multiselect() { return []; },
+      async password() { promptsForKey++; return secret; },
+      async confirm(_message, initial) { expect(initial).toBe(false); return confirmed; },
+    };
+    const lines: string[] = [];
+    const io = { out: (line: string) => lines.push(line), err: (line: string) => lines.push(line) };
+    const cli = createPluginCliHost({ interactive: true, io, prompts });
+    const piped = createPluginCliHost({ interactive: false, io, prompts });
+    const input = { ...invocation(["setup"], pluginContext), userId: "root", cli };
+    const models = async () => { throw new Error("Unexpected catalog lookup"); };
+    expect(await runCli({ ...input, args: ["setup", "--help"] }, models)).toBe(0);
+    expect(await runCli({ ...input, args: ["setup", "--json"] }, models)).toBe(2);
+    expect(await runCli({ ...input, cli: piped }, models)).toBe(2);
+    expect(await runCli(input, models)).toBe(0);
+    expect([promptsForKey, writes]).toEqual([0, 0]);
+    confirmed = true;
+    expect(await runCli(input, models)).toBe(0);
+    expect([promptsForKey, writes]).toEqual([1, 1]);
+    expect(lines.join("\n")).not.toContain(secret);
+    expect(lines.join("\n")).toContain("windline plugin reload opencode");
+  });
+
+  it("imports only provider metadata from setup using the described revision", async () => {
+    const root = await mkdtemp(join(tmpdir(), "windline-opencode-setup-import-"));
+    roots.push(root);
+    const pluginContext = context(root);
+    const file = join(root, "opencode.json");
+    const secret = "private-import-fixture";
+    await writeFile(file, JSON.stringify({ provider: { local: {
+      npm: "@ai-sdk/openai-compatible",
+      options: { baseURL: "http://127.0.0.1:9999/v1", apiKey: secret },
+      models: { demo: { name: "Demo" } },
+    } } }));
+    let writes = 0;
+    Object.assign(pluginContext.config, {
+      async describe() { return { revision: 11, values: {} }; },
+      async patch(_token: string, _plugin: string, revision: number, patch: unknown) {
+        expect(revision).toBe(11);
+        expect(patch).toEqual({ importedProviders: { local: {
+          npm: "@ai-sdk/openai-compatible", options: { baseURL: "http://127.0.0.1:9999/v1" },
+          name: "local", models: { demo: { name: "Demo" } },
+        } } });
+        writes++;
+      },
+    });
+    const lines: string[] = [];
+    const prompts: CliPrompts = {
+      async select<T extends string>() { return "import" as T; },
+      async text(message) { return message.includes("provider ID") ? "local" : file; },
+      async multiselect() { return []; },
+      async password() { throw new Error("Unexpected password prompt"); },
+      async confirm(message, initial) {
+        expect(initial).toBe(false);
+        expect(message).toContain("http://127.0.0.1:9999");
+        return true;
+      },
+    };
+    const cli = createPluginCliHost({ interactive: true, prompts, io: { out: (line) => lines.push(line), err: (line) => lines.push(line) } });
+    expect(await runCli({ ...invocation(["setup"], pluginContext), userId: "root", cli }, async () => [])).toBe(0);
+    expect(writes).toBe(1);
+    expect(lines.join("\n")).not.toContain(secret);
+    expect(lines.join("\n")).toContain("Configure credentials separately");
+  });
+
+  it("replaces a literal with a reference without sending the literal back to Core", async () => {
+    const root = await mkdtemp(join(tmpdir(), "windline-opencode-setup-ref-"));
+    roots.push(root);
+    const pluginContext = context(root);
+    const secret = "private-legacy-opencode-fixture";
+    const baseURL = "https://gateway.example.test/v1";
+    Object.assign(pluginContext.config, { get: () => ({ providers: { openai: { apiKey: secret, baseURL } } }) });
+    const prompts: CliPrompts = {
+      async select<T extends string>(message: string) { return (message === "OpenCode setup" ? "reference" : "apiKeyEnv") as T; },
+      async text(message) { return message.includes("provider ID") ? "openai" : "OPENCODE_FIXTURE"; },
+      async multiselect() { return []; },
+      async password() { throw new Error("Unexpected password prompt"); },
+      async confirm(_message, initial) { expect(initial).toBe(false); return true; },
+    };
+    const lines: string[] = [];
+    const cli = createPluginCliHost({ interactive: true, prompts, io: { out: (line) => lines.push(line), err: (line) => lines.push(line) } });
+    const input = { ...invocation(["setup"], pluginContext), userId: "root", cli };
+    expect(await runCli(input, async () => [])).toBe(1);
+    expect(lines.join("\n")).toContain("Update Windline Core");
+    let writes = 0;
+    expect(await runCli({ ...input, setupConfig: { async patch(patch) {
+      expect(patch).toEqual({ providers: { openai: { apiKeyEnv: "OPENCODE_FIXTURE", baseURL } } });
+      writes++;
+    } } }, async () => [])).toBe(0);
+    expect(writes).toBe(1);
+    expect(lines.join("\n")).not.toContain(secret);
+  });
+
   it("uses a hidden injected password prompt only for interactive login", async () => {
     capture();
     const root = await mkdtemp(join(tmpdir(), "windline-opencode-interactive-"));
